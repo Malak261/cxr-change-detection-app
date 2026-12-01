@@ -241,18 +241,28 @@ with tab_pair:
         st.dataframe(pd.DataFrame(rows, columns=COLS), hide_index=True, use_container_width=True)
 
 with tab_series:
-    st.write("Upload **all scans of one patient**. They are ordered by **file name**, so name them in date order "
-             "(NIH names such as `00017800_002.png`, `00017800_003.png` already are). "
+    st.write("Upload **all scans of one patient**, then set their order in time (1 = earliest scan). "
              "Each scan is compared with the one before it.")
-    files = st.file_uploader("Scans of one patient", type=["png", "jpg", "jpeg"], accept_multiple_files=True, key="series")
-    files = sorted(files or [], key=lambda f: f.name)
-    if files:
+    uploaded = st.file_uploader("Scans of one patient", type=["png", "jpg", "jpeg"], accept_multiple_files=True, key="series")
+    files, order_ok = [], True
+    if uploaded:
+        by_name = {f.name: f for f in uploaded}
+        if len(by_name) < len(uploaded):
+            st.warning("Two files have the same name; please rename one so each scan can be told apart.")
+        names = sorted(by_name)                              # starting guess: alphabetical
+        st.write("**Order of scans** - edit the numbers if the suggested order is wrong (1 = earliest):")
+        edited = st.data_editor(pd.DataFrame({"Order": range(1, len(names) + 1), "File": names}),
+                                hide_index=True, disabled=["File"], key="order_" + "|".join(names),
+                                column_config={"Order": st.column_config.NumberColumn(min_value=1, step=1, required=True)})
+        if edited["Order"].duplicated().any():
+            st.error("Each scan needs a different order number."); order_ok = False
+        files = [by_name[n] for n in edited.sort_values("Order", kind="stable")["File"]]
         st.caption("Order used: " + "  →  ".join(f.name for f in files))
         thumbs = st.columns(min(len(files), 6))
         for i, f in enumerate(files[:6]):
             thumbs[i].image(f, caption=f"Scan {i + 1}", use_container_width=True)
 
-    if st.button("Analyse series", type="primary", disabled=len(files) < 2):
+    if st.button("Analyse series", type="primary", disabled=len(files) < 2 or not order_ok):
         results = []
         bar = st.progress(0.0, text="Comparing consecutive scans...")
         try:
