@@ -1,0 +1,20 @@
+{
+  "temperature": 0.6,
+  "thresholds": {
+    "Atelectasis": 0.2596780254901464,
+    "Cardiomegaly": 0.40399181600344364,
+    "Effusion": 0.2543299298569308,
+    "Infiltration": 0.3046436905860901,
+    "Mass": 0.2906647432880885,
+    "Nodule": 0.2612063725984702,
+    "Pneumonia": 0.3547559008557907,
+    "Pneumothorax": 0.17794015867806084,
+    "Consolidation": 0.3109558098225271,
+    "Edema": 0.39414364097785143,
+    "Emphysema": 0.4510862563292853,
+    "Fibrosis": 0.3615274703310706,
+    "Pleural_Thickening": 0.3173450174604432,
+    "Hernia": 0.6469342129826543
+  },
+  "refer_uncertainty": 8.413321495056152
+}
