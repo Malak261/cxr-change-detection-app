@@ -196,32 +196,94 @@ def run(prior_path, current_path):
               f"Alignment similarity (NCC): {ncc_before:.2f} → {ncc_after:.2f} · "
               f"Uncertainty: {unc:.2f}" + (" (above referral threshold)" if refer else "") +
               "\n\n*Research demo trained on NIH ChestX-ray14 - not for clinical use.*")
-    return (a_al * 255).astype(np.uint8), cam_img, report, rows
+    status = []
+    changed = {fi: k for _, fi, k in changes}
+    for fi in range(NF):
+        if fi in changed:
+            status.append(CHANGE[changed[fi]])
+        elif P[fi].argmax() == 3:
+            status.append("persistent")
+        else:
+            status.append("–")
+    summary = ", ".join(f"{CHANGE[k]} {name(FINDINGS[fi])}" for _, fi, k in changes[:3]) or "no change"
+    info = {"status": status, "refer": refer, "summary": summary}
+    return (a_al * 255).astype(np.uint8), cam_img, report, rows, info
 
 
 
 # ---------------- interface ----------------
+COLS = ["Finding", "Prediction", "P(absent)", "P(new)", "P(resolved)", "P(persistent)", "P(change)"]
 st.title("Longitudinal Chest X-ray Change Detection")
-st.write("Upload the **prior** and **current** frontal chest X-ray of the same patient (PNG or JPG). "
-         "The model aligns the scans and reports, for 14 findings, whether each is new, resolved, persistent or absent.")
+st.write("Upload frontal chest X-rays (PNG or JPG) of the same patient. The model aligns each pair of consecutive scans "
+         "and reports, for 14 findings, whether each is new, resolved, persistent or absent.")
 
-c1, c2 = st.columns(2)
-prior_file = c1.file_uploader("Prior X-ray (earlier scan)", type=["png", "jpg", "jpeg"])
-current_file = c2.file_uploader("Current X-ray (latest scan)", type=["png", "jpg", "jpeg"])
-if prior_file:
-    c1.image(prior_file, use_container_width=True)
-if current_file:
-    c2.image(current_file, use_container_width=True)
+tab_pair, tab_series = st.tabs(["Two scans", "Series of scans (2 or more)"])
 
-if st.button("Compare scans", type="primary", disabled=not (prior_file and current_file)):
-    try:
-        with st.spinner("Aligning scans and running the model..."):
-            aligned, cam_img, report, rows = run(prior_file.getvalue(), current_file.getvalue())
-    except ValueError as e:
-        st.error(str(e)); st.stop()
-    o1, o2 = st.columns(2)
-    o1.image(aligned, caption="Prior scan aligned to current", use_container_width=True)
-    o2.image(cam_img, caption="Grad-CAM: region behind the top prediction", use_container_width=True)
-    st.markdown(report)
-    st.dataframe(pd.DataFrame(rows, columns=["Finding", "Prediction", "P(absent)", "P(new)", "P(resolved)",
-                                             "P(persistent)", "P(change)"]), hide_index=True, use_container_width=True)
+with tab_pair:
+    c1, c2 = st.columns(2)
+    prior_file = c1.file_uploader("Prior X-ray (earlier scan)", type=["png", "jpg", "jpeg"])
+    current_file = c2.file_uploader("Current X-ray (latest scan)", type=["png", "jpg", "jpeg"])
+    if prior_file:
+        c1.image(prior_file, use_container_width=True)
+    if current_file:
+        c2.image(current_file, use_container_width=True)
+
+    if st.button("Compare scans", type="primary", disabled=not (prior_file and current_file)):
+        try:
+            with st.spinner("Aligning scans and running the model..."):
+                aligned, cam_img, report, rows, _ = run(prior_file.getvalue(), current_file.getvalue())
+        except ValueError as e:
+            st.error(str(e)); st.stop()
+        o1, o2 = st.columns(2)
+        o1.image(aligned, caption="Prior scan aligned to current", use_container_width=True)
+        o2.image(cam_img, caption="Grad-CAM: region behind the top prediction", use_container_width=True)
+        st.markdown(report)
+        st.dataframe(pd.DataFrame(rows, columns=COLS), hide_index=True, use_container_width=True)
+
+with tab_series:
+    st.write("Upload **all scans of one patient**. They are ordered by **file name**, so name them in date order "
+             "(NIH names such as `00017800_002.png`, `00017800_003.png` already are). "
+             "Each scan is compared with the one before it.")
+    files = st.file_uploader("Scans of one patient", type=["png", "jpg", "jpeg"], accept_multiple_files=True, key="series")
+    files = sorted(files or [], key=lambda f: f.name)
+    if files:
+        st.caption("Order used: " + "  →  ".join(f.name for f in files))
+        thumbs = st.columns(min(len(files), 6))
+        for i, f in enumerate(files[:6]):
+            thumbs[i].image(f, caption=f"Scan {i + 1}", use_container_width=True)
+
+    if st.button("Analyse series", type="primary", disabled=len(files) < 2):
+        results = []
+        bar = st.progress(0.0, text="Comparing consecutive scans...")
+        try:
+            for i in range(len(files) - 1):
+                results.append(run(files[i].getvalue(), files[i + 1].getvalue()))
+                bar.progress((i + 1) / (len(files) - 1), text=f"Compared scan {i + 1} → {i + 2}")
+        except ValueError as e:
+            st.error(str(e)); st.stop()
+        bar.empty()
+
+        st.subheader("Timeline")
+        st.dataframe(pd.DataFrame([{"Step": f"Scan {i + 1} → {i + 2}",
+                                    "Files": f"{files[i].name} → {files[i + 1].name}",
+                                    "What changed": r[4]["summary"],
+                                    "Referral": "⚠️ uncertain, refer" if r[4]["refer"] else ""}
+                                   for i, r in enumerate(results)]), hide_index=True, use_container_width=True)
+
+        st.subheader("Course of each finding")
+        traj = {f"Scan {i + 1} → {i + 2}": [r[4]["status"][fi] for fi in range(NF)] for i, r in enumerate(results)}
+        traj = pd.DataFrame(traj, index=[name(f).capitalize() for f in FINDINGS])
+        traj = traj[(traj != "–").any(axis=1)]
+        if len(traj):
+            st.dataframe(traj, use_container_width=True)
+        else:
+            st.write("No finding was predicted as new, resolved or persistent at any step.")
+
+        st.subheader("Details per step")
+        for i, (aligned, cam_img, report, rows, info) in enumerate(results):
+            with st.expander(f"Scan {i + 1} → {i + 2}: {info['summary']}"):
+                d1, d2 = st.columns(2)
+                d1.image(aligned, caption="Prior scan aligned to current", use_container_width=True)
+                d2.image(cam_img, caption="Grad-CAM: region behind the top prediction", use_container_width=True)
+                st.markdown(report)
+                st.dataframe(pd.DataFrame(rows, columns=COLS), hide_index=True, use_container_width=True)
